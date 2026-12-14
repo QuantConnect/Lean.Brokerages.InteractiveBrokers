@@ -85,6 +85,16 @@ namespace QuantConnect.Brokerages.InteractiveBrokers
         private const string PercentChangeAllocationMethod = "PctChange";
 
         /// <summary>
+        /// Futures whose IB multiplier differs from the Lean contract multiplier, keyed by Lean root. IB quotes MIR in US cents
+        /// per 100 INR with a multiplier of 1,000,000 and its own price magnifier of 10,000, while Lean prices it in US dollars
+        /// per 100 INR with a multiplier of 10,000. IB rejects contract requests whose multiplier is not its own
+        /// </summary>
+        private static readonly Dictionary<string, string> _ibFutureMultipliers = new()
+        {
+            { Futures.Currencies.MicroINRUSD, "1000000" }
+        };
+
+        /// <summary>
         /// During market open there can be some extra delay and resource constraint so let's be generous
         /// </summary>
         private static readonly TimeSpan _responseTimeout = TimeSpan.FromSeconds(Config.GetInt("ib-response-timeout", 60 * 5));
@@ -3955,7 +3965,7 @@ namespace QuantConnect.Brokerages.InteractiveBrokers
                 contract.LastTradeDateOrContractMonth = symbol.ID.Date.ToStringInvariant(DateFormat.EightCharacter);
                 contract.Exchange = GetSymbolExchange(symbol);
 
-                contract.Multiplier = GetContractMultiplier(symbolProperties.ContractMultiplier);
+                contract.Multiplier = GetFutureContractMultiplier(symbol, symbolProperties);
 
                 contract.IncludeExpired = includeExpired;
             }
@@ -5196,7 +5206,9 @@ namespace QuantConnect.Brokerages.InteractiveBrokers
                 Exchange = exchangeSpecifier,
                 SecType = ConvertSecurityType(symbol.SecurityType),
                 IncludeExpired = includeExpired,
-                Multiplier = GetContractMultiplier(symbolProperties.ContractMultiplier)
+                Multiplier = symbol.SecurityType == SecurityType.Future
+                    ? GetFutureContractMultiplier(symbol, symbolProperties)
+                    : GetContractMultiplier(symbolProperties.ContractMultiplier)
             };
 
             Log.Trace($"InteractiveBrokersBrokerage.LookupSymbols(): Requesting symbol list for {contract.Symbol} ...");
@@ -5253,6 +5265,20 @@ namespace QuantConnect.Brokerages.InteractiveBrokers
             Log.Trace($"InteractiveBrokersBrokerage.LookupSymbols(): Returning {symbols.Count} contract(s) for {contract.Symbol}");
 
             return symbols;
+        }
+
+        /// <summary>
+        /// Gets the multiplier IB lists for the given future, which is the Lean contract multiplier unless IB quotes the
+        /// future in another price scale
+        /// </summary>
+        /// <param name="symbol">The future symbol</param>
+        /// <param name="symbolProperties">The Lean symbol properties of the future</param>
+        /// <returns>The IB contract multiplier</returns>
+        internal static string GetFutureContractMultiplier(Symbol symbol, SymbolProperties symbolProperties)
+        {
+            return _ibFutureMultipliers.TryGetValue(symbol.ID.Symbol, out var ibMultiplier)
+                ? ibMultiplier
+                : GetContractMultiplier(symbolProperties.ContractMultiplier);
         }
 
         private static string GetContractMultiplier(decimal contractMultiplier)
