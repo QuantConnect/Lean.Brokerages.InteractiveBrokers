@@ -394,27 +394,43 @@ namespace QuantConnect.Tests.Brokerages.InteractiveBrokers
             Assert.AreEqual(expectedLeanRoot, mapper.GetLeanRootSymbol(ibSymbol, SecurityType.FutureOption, tradingClass));
         }
 
+        [TestCase("SI", "SIL", "SI")]
+        [TestCase("SIL", "SIL", "SIL")]
+        public void EquitySymbolIgnoresFutureTradingClassMapping(string ibSymbol, string tradingClass, string expectedLeanRoot)
+        {
+            var mapper = new InteractiveBrokersSymbolMapper(TestGlobals.MapFileProvider);
+            Assert.AreEqual(expectedLeanRoot, mapper.GetLeanRootSymbol(ibSymbol, SecurityType.Equity, tradingClass));
+        }
+
         [TestCase("FDXM", true, "DAX")]
         [TestCase("FDXS", true, "DAX")]
         [TestCase("SIL", true, "SI")]
         [TestCase("FDAX", false, null)]
         [TestCase("SI", false, null)]
         [TestCase("ES", false, null)]
+        [TestCase("", false, null)]
+        [TestCase(null, false, null)]
         public void KnowsFuturesIdentifiedByTradingClass(string leanRoot, bool expected, string expectedIbSymbol)
         {
             Assert.AreEqual(expected, InteractiveBrokersSymbolMapper.TryGetFutureTradingClassContract(leanRoot, out var ibSymbol, out var tradingClass));
             Assert.AreEqual(expectedIbSymbol, ibSymbol);
             Assert.AreEqual(expected ? leanRoot : null, tradingClass);
-            // GetBrokerageRootSymbol is unchanged for every root
-            Assert.AreEqual(leanRoot == "FDAX" ? "DAX" : leanRoot, new InteractiveBrokersSymbolMapper(TestGlobals.MapFileProvider).GetBrokerageRootSymbol(leanRoot, SecurityType.Future));
+            if (!string.IsNullOrEmpty(leanRoot))
+            {
+                // GetBrokerageRootSymbol is unchanged for every root
+                Assert.AreEqual(leanRoot == "FDAX" ? "DAX" : leanRoot, new InteractiveBrokersSymbolMapper(TestGlobals.MapFileProvider).GetBrokerageRootSymbol(leanRoot, SecurityType.Future));
+            }
         }
 
-        [TestCase("DAX", "EUREX", "EUR", "FDAX", "25", Market.EUREX)]
-        [TestCase("DAX", "EUREX", "EUR", "FDXM", "5", Market.EUREX)]
-        [TestCase("DAX", "EUREX", "EUR", "FDXS", "1", Market.EUREX)]
-        [TestCase("SI", "COMEX", "USD", "SI", "5000", Market.COMEX)]
-        [TestCase("SI", "COMEX", "USD", "SIL", "1000", Market.COMEX)]
-        public void MapsIbFutureToLeanRootOfItsTradingClass(string ibSymbol, string exchange, string currency, string tradingClass, string multiplier, string market)
+        [TestCase("DAX", "EUREX", "EUR", "FDAX", "25", Market.EUREX, "FDAX")]
+        [TestCase("DAX", "EUREX", "EUR", "FDXM", "5", Market.EUREX, "FDXM")]
+        [TestCase("DAX", "EUREX", "EUR", "FDXS", "1", Market.EUREX, "FDXS")]
+        [TestCase("DAX", "EUREX", "EUR", "", "25", Market.EUREX, "FDAX")]
+        [TestCase("DAX", "EUREX", "EUR", null, "25", Market.EUREX, "FDAX")]
+        [TestCase("SI", "COMEX", "USD", "SI", "5000", Market.COMEX, "SI")]
+        [TestCase("SI", "COMEX", "USD", "SIL", "1000", Market.COMEX, "SIL")]
+        [TestCase("SI", "COMEX", "USD", null, "5000", Market.COMEX, "SI")]
+        public void MapsIbFutureToLeanRootOfItsTradingClass(string ibSymbol, string exchange, string currency, string tradingClass, string multiplier, string market, string expectedLeanRoot)
         {
             var contract = new Contract
             {
@@ -425,14 +441,54 @@ namespace QuantConnect.Tests.Brokerages.InteractiveBrokers
                 TradingClass = tradingClass,
                 Multiplier = multiplier,
                 LastTradeDateOrContractMonth = TradingClassFutureExpiry.ToString("yyyyMMdd"),
-                LocalSymbol = $"{tradingClass}Z6"
+                LocalSymbol = $"{expectedLeanRoot}Z6"
             };
 
             var symbol = (Symbol)GetBrokerageMethod("MapSymbol").Invoke(CreateOfflineBrokerage(), [contract]);
 
             Assert.AreEqual(market, symbol.ID.Market);
             Assert.AreEqual(TradingClassFutureExpiry, symbol.ID.Date);
-            Assert.AreEqual(tradingClass, symbol.ID.Symbol, $"IB {ibSymbol} contract with trading class {tradingClass} mapped to LEAN root {symbol.ID.Symbol}");
+            Assert.AreEqual(expectedLeanRoot, symbol.ID.Symbol, $"IB {ibSymbol} contract with trading class {tradingClass} mapped to LEAN root {symbol.ID.Symbol}");
+        }
+
+        [TestCase("DAX      DEC2026", "FDXM", "5", "EUREX", "EUR", Market.EUREX, 2026, 12, 18)]
+        [TestCase("SI       DEC2026", "SIL", "1000", "COMEX", "USD", Market.COMEX, 2026, 12, 29)]
+        public void MapsMalformedIbFutureToLeanRootOfItsTradingClass(string malformedSymbol, string tradingClass, string multiplier, string exchange, string currency, string expectedMarket, int year, int month, int day)
+        {
+            var contract = new Contract
+            {
+                Symbol = malformedSymbol,
+                SecType = "FUT",
+                Exchange = exchange,
+                Currency = currency,
+                TradingClass = tradingClass,
+                Multiplier = multiplier,
+                LastTradeDateOrContractMonth = "0"
+            };
+
+            var symbol = (Symbol)GetBrokerageMethod("MapSymbol").Invoke(CreateOfflineBrokerage(), [contract]);
+
+            Assert.AreEqual(expectedMarket, symbol.ID.Market);
+            Assert.AreEqual(new DateTime(year, month, day), symbol.ID.Date);
+            Assert.AreEqual(tradingClass, symbol.ID.Symbol);
+        }
+
+        [TestCase("")]
+        [TestCase("   ")]
+        [TestCase(null)]
+        public void MapSymbolThrowsForBlankFutureSymbol(string ibSymbol)
+        {
+            var contract = new Contract
+            {
+                Symbol = ibSymbol,
+                SecType = "FUT",
+                Exchange = "EUREX",
+                Currency = "EUR",
+                LastTradeDateOrContractMonth = TradingClassFutureExpiry.ToString("yyyyMMdd")
+            };
+
+            var ex = Assert.Throws<TargetInvocationException>(() => GetBrokerageMethod("MapSymbol").Invoke(CreateOfflineBrokerage(), [contract]));
+            Assert.IsInstanceOf<ArgumentException>(ex.InnerException?.InnerException);
         }
 
         [TestCase("FDAX", Market.EUREX, "DAX", "EUREX", "EUR", "25", null)]

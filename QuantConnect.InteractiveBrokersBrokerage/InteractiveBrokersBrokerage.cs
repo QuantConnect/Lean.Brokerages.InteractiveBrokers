@@ -4510,6 +4510,11 @@ namespace QuantConnect.Brokerages.InteractiveBrokers
 
                     if (!isFutureOption)
                     {
+                        if (string.IsNullOrWhiteSpace(leanSymbol))
+                        {
+                            throw new ArgumentException("Invalid symbol: " + ibSymbol);
+                        }
+
                         return Symbol.CreateFuture(leanSymbol, market, contractExpiryDate);
                     }
 
