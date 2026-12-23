@@ -22,12 +22,27 @@ using System.Threading.Tasks;
 using NUnit.Framework;
 
 using QuantConnect.Brokerages.InteractiveBrokers;
+using QuantConnect.Securities;
 
 namespace QuantConnect.Tests.Brokerages.InteractiveBrokers
 {
     [TestFixture]
     public class InteractiveBrokersBrokerageHelpersTests
     {
+        // IB lists MIR with a multiplier of 1,000,000 for its own price scale (US cents per 100 INR), whatever Lean's multiplier is
+        [TestCase(Futures.Currencies.MicroINRUSD, Market.CME, 10000, "1000000")]
+        [TestCase(Futures.Currencies.MicroINRUSD, Market.CME, 1000000, "1000000")]
+        [TestCase(Futures.Indices.SP500EMini, Market.CME, 50, "50")]
+        [TestCase(Futures.Indices.MicroDow30EMini, Market.CBOT, 0.5, "0.5")]
+        [TestCase(Futures.Grains.Corn, Market.CBOT, 5000, "5000")]
+        public void GetsTheIbMultiplierOfAFuture(string ticker, string market, double leanMultiplier, string expectedIbMultiplier)
+        {
+            var future = Symbol.CreateFuture(ticker, market, new DateTime(2027, 3, 29));
+            var symbolProperties = new SymbolProperties(ticker, Currencies.USD, (decimal)leanMultiplier, 0.01m, 1, string.Empty);
+
+            Assert.AreEqual(expectedIbMultiplier, InteractiveBrokersBrokerage.GetFutureContractMultiplier(future, symbolProperties));
+        }
+
         [Test]
 
         public void GetsNextSunday()
