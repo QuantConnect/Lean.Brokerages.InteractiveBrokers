@@ -122,6 +122,70 @@ namespace QuantConnect.Tests.Brokerages.InteractiveBrokers
             Assert.AreEqual(1, messages.Count(m => m.Code == errorCode.ToStringInvariant() && m.Type == BrokerageMessageType.Error));
         }
 
+        [TestCase(OrderStatus.Submitted, false)]
+        [TestCase(OrderStatus.UpdateSubmitted, false)]
+        [TestCase(OrderStatus.Submitted, true)]
+        public void RejectedModificationKeepsTheOriginalOrderOpen(OrderStatus status, bool awaitingUpdate)
+        {
+            using var brokerage = new InteractiveBrokersBrokerage();
+            const int ibOrderId = 945;
+            var orderProvider = new OrderProvider();
+            var order = new StopMarketOrder(Symbols.SPY, -10, 100m, DateTime.UtcNow) { Status = status };
+            orderProvider.Add(order);
+            order.BrokerId.Add(ibOrderId.ToStringInvariant());
+            SetPrivateFieldValue(brokerage, "_orderProvider", orderProvider);
+            SeedRequestInformation(brokerage, ibOrderId, "UpdateOrder", Symbols.SPY);
+
+            // IB can send Submitted before the rejection, consuming the update marker.
+            var updates = (IDictionary)GetPrivateFieldValue(brokerage, "_orderUpdates");
+            using var response = new ManualResetEventSlim(false);
+            var pending = (IDictionary)GetPrivateFieldValue(brokerage, "_pendingOrderResponse");
+            if (awaitingUpdate)
+            {
+                updates[order.Id] = order.Id;
+                pending[ibOrderId] = response;
+            }
+
+            List<OrderEvent> events = [];
+            brokerage.OrdersStatusChanged += (_, batch) => events.AddRange(batch);
+            brokerage.HandleError(this, new IB.ErrorEventArgs(ibOrderId, 0, 201, "Invalid stop trigger price"));
+
+            var rejection = events.Single();
+            Assert.AreEqual(order.Id, rejection.OrderId);
+            Assert.AreEqual(status == OrderStatus.UpdateSubmitted ? OrderStatus.Submitted : status, rejection.Status);
+            StringAssert.Contains("201", rejection.Message);
+            StringAssert.Contains("Invalid stop trigger price", rejection.Message);
+            Assert.IsFalse(updates.Contains(order.Id));
+            if (awaitingUpdate)
+            {
+                Assert.IsTrue(response.IsSet);
+                Assert.IsFalse(pending.Contains(ibOrderId));
+            }
+        }
+
+        [TestCase(OrderStatus.Submitted, "OCA group is already filled", OrderStatus.Canceled)]
+        [TestCase(OrderStatus.Filled, "Order rejected", null)]
+        [TestCase(OrderStatus.PartiallyFilled, "Order rejected", null)]
+        public void UpdateRejectionDoesNotReopenOrdersOrReportAnotherFill(OrderStatus status, string message, OrderStatus? expected)
+        {
+            using var brokerage = new InteractiveBrokersBrokerage();
+            var provider = new OrderProvider();
+            var order = new LimitOrder(Symbols.SPY, 1, 100m, DateTime.UtcNow) { Status = status };
+            provider.Add(order);
+            order.BrokerId.Add("945");
+            SetPrivateFieldValue(brokerage, "_orderProvider", provider);
+            SeedRequestInformation(brokerage, 945, "UpdateOrder", Symbols.SPY);
+
+            List<OrderEvent> events = [];
+            brokerage.OrdersStatusChanged += (_, batch) => events.AddRange(batch);
+            List<BrokerageMessageEvent> messages = [];
+            brokerage.Message += (_, notification) => messages.Add(notification);
+            brokerage.HandleError(this, new IB.ErrorEventArgs(945, 0, 201, message));
+
+            Assert.AreEqual(expected, events.SingleOrDefault()?.Status);
+            Assert.AreEqual(BrokerageMessageType.Warning, messages.Single(m => m.Code == "201").Type);
+        }
+
         // IB answers a cancellation it cannot honor with one of two sibling codes: 10147 ("OrderId <id> that
         // needs to be cancelled is not found.") when the id is not in its open order book at all, and 10148
         // ("...can not be cancelled, state: <state>") when it is but is already in a terminal state. Both
@@ -238,6 +302,7 @@ namespace QuantConnect.Tests.Brokerages.InteractiveBrokers
         [TestCase(200, null, false, TestName = "HandleError_Code200_WithoutRequestInformation_DoesNotInvalidate")]
         [TestCase(200, "PlaceOrder", true, TestName = "HandleError_Code200_OnOrderRequest_Invalidates")]
         [TestCase(200, "CancelOrder", true, TestName = "HandleError_Code200_OnCancelRequest_Invalidates")]
+        [TestCase(201, "PlaceOrder", true, TestName = "HandleError_Code201_OnNewOrder_Invalidates")]
         [TestCase(201, "Subscription", true, TestName = "HandleError_Code201_OnNonOrderRequest_StillInvalidates")]
         [TestCase(10008, "History", true, TestName = "HandleError_Code10008_OnHistoryRequest_StillInvalidates")]
         [TestCase(460, null, true, TestName = "HandleError_Code460_WithoutRequestInformation_Invalidates")]
