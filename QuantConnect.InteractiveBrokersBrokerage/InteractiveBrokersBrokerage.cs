@@ -1773,7 +1773,7 @@ namespace QuantConnect.Brokerages.InteractiveBrokers
                     _requestInformation[ibOrderId] = new RequestInformation
                     {
                         RequestId = ibOrderId,
-                        RequestType = RequestType.PlaceOrder,
+                        RequestType = needsNewId ? RequestType.PlaceOrder : RequestType.UpdateOrder,
                         AssociatedSymbol = order.Symbol,
                         Message = $"[Id={ibOrderId}] IBPlaceOrder: {order.Symbol.Value} ({GetContractDescription(contract)} )"
                     };
@@ -2509,6 +2509,30 @@ namespace QuantConnect.Brokerages.InteractiveBrokers
                 if (orders.IsNullOrEmpty())
                 {
                     Log.Error($"InteractiveBrokersBrokerage.HandleError.InvalidateOrder(): Unable to locate order with BrokerageID {requestId}");
+                }
+                else if (errorCode == 201 && status != OrderStatus.Canceled && requestInfo?.RequestType == RequestType.UpdateOrder)
+                {
+                    // IB may acknowledge the original order before rejecting the modification,
+                    // so the Submitted callback may already have consumed the update marker.
+                    var rejections = new List<OrderEvent>();
+                    foreach (var order in orders.Where(order => order != null))
+                    {
+                        _orderUpdates.TryRemove(order.Id, out _);
+                        // LEAN processes every PartiallyFilled event as a fill. In that case
+                        // report the rejection via the brokerage warning alone.
+                        if (order.Status.IsOpen() && order.Status != OrderStatus.PartiallyFilled)
+                        {
+                            rejections.Add(new OrderEvent(order, DateTime.UtcNow, OrderFee.Zero, $"Order update rejected: {message}")
+                            {
+                                Status = order.Status == OrderStatus.UpdateSubmitted ? OrderStatus.Submitted : order.Status
+                            });
+                        }
+                    }
+
+                    if (rejections.Count > 0)
+                    {
+                        OnOrderEvents(rejections);
+                    }
                 }
                 else
                 {
